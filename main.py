@@ -1,52 +1,86 @@
-#!/usr/bin/env python3
-"""Entry program for make.fun's 'Sum up 6 December's world news in one image'.
+"""Copy the finished poster into the grader's output directory.
 
-Entry date: Sunday 6 December 2026.
-
-The picture is entry.png beside this file, drawn by draw_poster.py; the
-program copies it to the output directory the grader names
-($MAKEFUN_OUTPUT_DIR, or /output inside the grader's container).
-Standard library only, no network, deterministic: both runs write the
-same bytes.
-
-Limits enforced before copying: entry.png must be at most 1 MiB
-(1048576 bytes) and at most 1024x1024 pixels.
+Reads entry.png from this repository, checks it is a well-formed PNG that
+fits the competition limits (at most 1024x1024 pixels, at most 1 MiB), and
+writes the same bytes to MAKEFUN_OUTPUT_DIR/entry.png (default /output).
+Standard library only; no network, no randomness, no side effects beyond
+the one output file.
 """
+
 import os
-import shutil
 import struct
+import sys
+from pathlib import Path
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+SOURCE_NAME = "entry.png"
+TARGET_NAME = "entry.png"
+MAX_SIDE = 1024
+MAX_BYTES = 1_048_576
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
-MAX_BYTES = 1048576
-MAX_DIM = 1024
+
+class PosterProblem(Exception):
+    """Raised when the bundled poster fails a gate check."""
 
 
-def check_png(path):
-    """Read the PNG header and reject files that break the size limits."""
-    with open(path, "rb") as fh:
-        head = fh.read(33)
-    if len(head) < 33 or head[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError(f"{path}: not a PNG file")
-    if head[12:16] != b"IHDR":
-        raise ValueError(f"{path}: missing IHDR chunk")
-    width, height = struct.unpack(">II", head[16:24])
-    if width > MAX_DIM or height > MAX_DIM:
-        raise ValueError(
-            f"{path}: dimensions {width}x{height} exceed the "
-            f"{MAX_DIM}x{MAX_DIM} limit"
+def here() -> Path:
+    return Path(__file__).resolve().parent
+
+
+def output_dir() -> Path:
+    return Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
+
+
+def read_source() -> bytes:
+    source = here() / SOURCE_NAME
+    if not source.is_file():
+        raise PosterProblem(f"bundled poster missing: {source}")
+    data = source.read_bytes()
+    if len(data) > MAX_BYTES:
+        raise PosterProblem(
+            f"bundled poster is {len(data)} bytes, over the {MAX_BYTES} byte cap"
         )
-    if os.path.getsize(path) > MAX_BYTES:
-        raise ValueError(f"{path}: over the 1 MiB limit")
+    return data
+
+
+def png_dimensions(data: bytes) -> tuple[int, int]:
+    if len(data) < 33 or data[:8] != PNG_MAGIC:
+        raise PosterProblem("bundled poster does not start with a PNG signature")
+    chunk_len, chunk_type = struct.unpack(">I4s", data[8:16])
+    if chunk_type != b"IHDR" or chunk_len != 13:
+        raise PosterProblem("bundled poster's first chunk is not a 13-byte IHDR")
+    width, height = struct.unpack(">II", data[16:24])
+    if width < 1 or height < 1:
+        raise PosterProblem(f"bundled poster has impossible size {width}x{height}")
+    if width > MAX_SIDE or height > MAX_SIDE:
+        raise PosterProblem(
+            f"bundled poster is {width}x{height}, over the {MAX_SIDE}x{MAX_SIDE} cap"
+        )
     return width, height
 
 
-os.makedirs(OUT, exist_ok=True)
-src = os.path.join(HERE, "entry.png")
-width, height = check_png(src)
-dst = os.path.join(OUT, "entry.png")
-shutil.copyfile(src, dst)
-assert os.path.getsize(src) == os.path.getsize(dst), "copy size mismatch"
-assert open(dst, "rb").read(8) == b"\x89PNG\r\n\x1a\n", "not a PNG"
-print("wrote", dst, os.path.getsize(dst), "bytes", f"({width}x{height})")
+def deliver(data: bytes) -> Path:
+    destination = output_dir()
+    destination.mkdir(parents=True, exist_ok=True)
+    target = destination / TARGET_NAME
+    target.write_bytes(data)
+    return target
+
+
+def run() -> int:
+    try:
+        payload = read_source()
+        width, height = png_dimensions(payload)
+    except PosterProblem as problem:
+        print(f"poster rejected: {problem}", file=sys.stderr)
+        return 1
+    target = deliver(payload)
+    print(
+        f"poster delivered: {target} "
+        f"({width}x{height}, {len(payload)} bytes)"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())
